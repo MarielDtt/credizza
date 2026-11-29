@@ -1,4 +1,6 @@
 "use client";
+import {openingMessage,sendNowIntent,resumeConversation} from '@/lib/maria-attention';
+import {messageReceiptId,gestionReceiptId,outboundReceiptIds} from '@/lib/maria-receipts';
 import {summarizeMariaBcra,payerInArrears} from "@/lib/maria-bcra-summary";
 import {isThirdPartySignature,HOLDER_SIGNATURE_REPLY} from "@/lib/maria-conversation";
 import {normalizeClientName,auhWithoutCreditHistory} from "@/lib/maria-client-format";
@@ -47,7 +49,7 @@ export default function MariaChat() {
   const [started, setStarted] = useState(false);
   const [contactPhone, setContactPhone] = useState("");
   const [contactConsent, setContactConsent] = useState(true);
-  const operatorReferral=()=>buildOperatorReferral(new Date(),contactConsent);
+  const operatorReferral=()=>buildOperatorReferral(new Date(),contactConsent,history.filter(m=>m.from==="maria"&&/aguardá|un momento|estamos revisando|estamos trabajando/i.test(m.text)).length);
   const [noLineReason,setNoLineReason]=useState("");
   const [privacyConsent,setPrivacyConsent]=useState(true);
   const [consentEvent,setConsentEvent]=useState("");
@@ -105,6 +107,16 @@ export default function MariaChat() {
   const offers = gestionMessages.filter((message) => message.startsWith("Tenemos una oferta de "));
 
   const returnedAt = useRef("");
+  const resumedVersion=useRef("");
+  const resumeBusy=useRef(false);
+  const receiptDelivered=useRef(new Set<string>());
+  const receiptSeen=useRef(new Set<string>());
+  useEffect(()=>{
+    const clear=()=>visibleSince.current.clear();
+    window.addEventListener('blur',clear);document.addEventListener('visibilitychange',clear);
+    return()=>{window.removeEventListener('blur',clear);document.removeEventListener('visibilitychange',clear);};
+  },[]);
+  const visibleSince=useRef(new Map<string,number>());
   const [operatorChat, setOperatorChat] = useState<{ from: "maria" | "visitor" | "operator"; text: string }[] | null>(null);
   const [suggestedBank, setSuggestedBank] = useState("");
   const [bankProvincePending, setBankProvincePending] = useState(false);
@@ -123,7 +135,9 @@ export default function MariaChat() {
   const pensionByWidowhood = activity === "pensionado anses" && history.some(
     (message) => message.from === "visitor" && /\b(?:viudez|viud[oa]|fallecimiento)\b/.test(normalize(message.text)),
   );
-  const callback = guardChoice === "callback";
+  const callback = guardChoice === "callback" && contactConsent;
+  const liveState=useRef({answers,bcra,earlyPhone,contactPhone,callback,busy});
+  liveState.current={answers,bcra,earlyPhone,contactPhone,callback,busy};
   const ansesFallback = activity === "jubilado anses" && bcraUnavailable && !callback;
   const waitingForOffer = complete && !callback && ((confirmedBcra && (activity === "jubilado anses" || pensionByWidowhood)) || ansesFallback);
   const noAnsesOffer = gestionStatus === "Sin Cupo ANSES" || gestionStatus === "Sin Cupo";
@@ -172,43 +186,57 @@ export default function MariaChat() {
         const data = await response.json();
         if(!data.privacyConsent||data.privacyConsent.version!==PRIVACY_VERSION){setHistory(data.messages);setPrivacyConsent(false);setStarted(false);return;}
         if(data.privacyConsent.events?.some((e:{id:string})=>e.id===consentEvent)&&data.privacyConsent.whatsapp!==contactConsent)setContactConsent(data.privacyConsent.whatsapp);
-        setGestionMessages(data.taken?[]:data.gestionMessages ?? []);
+        setGestionMessages(previous=>{const next=data.taken?[]:data.gestionMessages??[];return JSON.stringify(previous)===JSON.stringify(next)?previous:next;});
         setGestionMessageHash(data.taken?"":data.gestionMessageHash??"");
         if(data.serverWindow)setGuard(data.serverWindow);
         if(data.documentsReady)setDocumentsReady(true);
         setGestionStatus(data.gestionStatus ?? "");
         setSupportPhone(data.supportPhone ?? "");
+        // Entregado = recibido por este navegador. Visto = visible en la pestaña activa en dos sondeos.
+        const allowed=new Set<string>(outboundReceiptIds({...data,gestionSourceHash:data.gestionMessageHash}));
+        const delivered=[...allowed].filter(key=>!receiptDelivered.current.has(key)),seen:string[]=[];
+        const root=conversation.current;
+        if(root&&document.visibilityState==='visible'&&document.hasFocus()){
+          const bounds=root.getBoundingClientRect(),onscreen=new Set<string>();
+          root.querySelectorAll<HTMLElement>('[data-maria-receipt]').forEach(el=>{
+            const key=el.dataset.mariaReceipt??'',rect=el.getBoundingClientRect(),height=Math.min(rect.bottom,bounds.bottom,window.innerHeight)-Math.max(rect.top,bounds.top,0);
+            if(!allowed.has(key)||height<Math.min(40,rect.height*0.6)||rect.width<=0)return;
+            onscreen.add(key);if(!visibleSince.current.has(key))visibleSince.current.set(key,Date.now());
+            if(Date.now()-(visibleSince.current.get(key)??Date.now())>=1200&&!receiptSeen.current.has(key))seen.push(key);
+          });
+          for(const key of visibleSince.current.keys())if(!onscreen.has(key))visibleSince.current.delete(key);
+        }else visibleSince.current.clear();
+        if(delivered.length||seen.length)void fetch('/api/maria-inbox',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,kind:'receipts',delivered,seen})}).then(r=>{if(r.ok){delivered.forEach(key=>receiptDelivered.current.add(key));seen.forEach(key=>receiptSeen.current.add(key));}}).catch(()=>{});
         if (data.taken) {
-          setOperatorChat(data.messages);
+          setOperatorChat(previous=>JSON.stringify(previous)===JSON.stringify(data.messages)?previous:data.messages);
         } else if ((data.returnedAt && data.returnedAt !== returnedAt.current) || operatorChat || (!history.some((message) => message.from === "operator") &&
           data.messages.some((message: { from: string }) => message.from === "operator"))) {
           returnedAt.current = data.returnedAt ?? "";
           setHistory(data.messages);
           setOperatorChat(null);
           setNeedsOperator(false);
-          const resumed=data.resumeDetails??{};
-          if(resumed.bank)setSuggestedBank(resumed.bank);
-          if(resumed.dni)setEarlyDocument(resumed.dni);
-          if(resumed.phone)setEarlyPhone(resumed.phone);
-          const knownResume=classifyKnownActivity(resumed.activity??"");
-          if(knownResume&&!['ACLARAR','OTROS','SIN_DATO'].includes(knownResume.activity)){
-            const restored=[knownResume.activity];
-            if(/^\d{8}$/.test(resumed.dni??"")){restored.push(resumed.dni);if(/^[FM]$/.test(resumed.sex??""))restored.push(resumed.sex);}
-            setAnswers(restored);setBcra(null);setBcraUnavailable(false);setBcraRetry("");
-          }
-          const lastOperator = [...data.messages].reverse().find((message: { from: string; text: string }) => message.from === "operator");
-          const operatorQuestion = normalize(lastOperator?.text ?? "");
-          const lastOperatorIndex = data.messages.map((message: { from: string }) => message.from).lastIndexOf("operator");
-          const awaitingOperatorAnswer = !data.messages.slice(lastOperatorIndex + 1).some((message: { from: string }) => message.from === "visitor");
-          if (awaitingOperatorAnswer && !documentsReady && /\b(?:dni|documento)\b/.test(operatorQuestion) && answers.length > 0) {
-            setAnswers((previous) => previous.slice(0, 1));
-            setEarlyDocument("");
-            setBcra(null);
-            setBcraUnavailable(false);
-            setBcraRetry("");
-            setDniAttempts(0);
-          }
           setFeedback("");
+        }
+        if(!data.taken&&data.resumeVersion&&data.resumeVersion!==resumedVersion.current&&!resumeBusy.current&&!liveState.current.busy){
+          resumedVersion.current=data.resumeVersion;resumeBusy.current=true;
+          try{
+            const d=data.resumeDetails??{},state=liveState.current;
+            let resumed=resumeConversation(state.answers,d,data.resumeBcra??state.bcra,state.earlyPhone||state.contactPhone);
+            if(resumed?.fetchRequired){
+              setBusy(true);
+              await record.current?.pending;
+              const r=await fetch('/api/maria-bcra',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,dni:resumed.answers[1],sex:resumed.answers[2]})});
+              const real=r.ok?await r.json():null;
+              resumed=resumeConversation(state.answers,d,real,state.earlyPhone||state.contactPhone);
+            }
+            if(resumed){
+              setAnswers(resumed.answers);if(resumed.name)setVisitorName(normalizeClientName(resumed.name));
+              setSuggestedBank(resumed.bank);setEarlyPhone(resumed.phone);if(resumed.answers[1])setEarlyDocument(resumed.answers[1]);
+              setBcra(resumed.bcra);setBcraUnavailable(resumed.bcraUnavailable);setAskingName(false);setActivityClarification("");setBenefitPending(false);
+              setNeedsOperator(resumed.needsOperator&&!state.callback);setFeedback("");
+              if(resumed.answers[0]!==state.answers[0]){setNoLineReason("");setNoIncome(false);}
+            }
+          }finally{resumeBusy.current=false;setBusy(false);}
         }
       } catch { /* La próxima actualización reintenta. */ }
     }
@@ -232,7 +260,7 @@ export default function MariaChat() {
       });
       if (!response.ok) throw new Error("No se pudo enviar");
       const data = await response.json();
-      setOperatorChat(data.messages);
+      setOperatorChat(previous=>JSON.stringify(previous)===JSON.stringify(data.messages)?previous:data.messages);
       setInput("");
       setFeedback("");
     } catch {
@@ -272,11 +300,12 @@ export default function MariaChat() {
     let value = input.trim();
     if (!value || busy || ended || waitingForOperator || operatorChat) return;
     if(whatsAppWithdrawal(value)){recordReply(value);setContactConsent(false);setConsentEvent(crypto.randomUUID());setInput("");setFeedback("Entendido. No te contactaremos por WhatsApp; podemos continuar por este chat.");return;}
+    if(sendNowIntent(value)&&!signing&&!canReplyToOffer){recordReply(value);setInput("");setFeedback("Sí, podés enviarlos ahora por este chat. "+(callback?`Dejaremos los datos registrados para retomar tu consulta ${guard.next}.`:"Te leo."));return;}
     const asksTrust = isTrustQuestion(value);
     if (asksTrust && !hasCreditContext(value)) {
       recordReply(value);
       setInput("");
-      const nextQuestion = !guard.regular && !guardChoice
+      const nextQuestion = !guard.supervised && !guardChoice && contactConsent
         ? "¿Querés que sigamos por este chat o preferís que te contactemos por WhatsApp?"
         : canReplyToOffer ? "¿Avanzamos con la oferta que te mostré?"
         : signing?.step === "birth" ? "¿Me indicás tu fecha de nacimiento?"
@@ -295,13 +324,13 @@ export default function MariaChat() {
     if (isHealthDetailOnly(value) && !/\bgraciable\b/.test(normalize(activityClarification))) {
       recordReply(value);
       setInput("");
-      const nextQuestion = !guard.regular && !guardChoice
+      const nextQuestion = !guard.supervised && !guardChoice && contactConsent
         ? "¿Querés que sigamos por este chat o preferís que te contactemos por WhatsApp?"
         : prompt || "¿Qué actividad o beneficio cobrás?";
       setFeedback(HEALTH_DETAIL_REPLY + "\n\n" + nextQuestion);
       return;
     }
-    if (!guard.regular && !guardChoice) {
+    if (!guard.supervised && !guardChoice && contactConsent) {
       const choice = guardChannelChoice(value);
       if (hasCreditContext(value)) {
         // Una consulta concreta ya expresa intención de avanzar: no volver a elegir canal.
@@ -722,8 +751,8 @@ export default function MariaChat() {
     result = operatorReferral();
   }
 
-  const basePrompt = negativeReason ? negativeReason : documentsReady ? "" : !guard.regular && !guardChoice
-    ? `${guard.greeting}, soy María, la asistente virtual de Credizza. Ahora te atendemos con nuestro servicio de guardia. Podemos consultar si tenés una oferta disponible e indicarte si necesitás presentar documentación para consultar el monto disponible. Durante la guardia no se realizan liquidaciones de préstamos. ¿Querés continuar ahora o preferís que te contactemos por WhatsApp ${guard.next}?`
+  const basePrompt = negativeReason ? negativeReason : documentsReady ? "" : !guard.supervised && !guardChoice && contactConsent
+    ? `¿Querés continuar ahora por este chat o preferís que te contactemos por WhatsApp ${guard.next}?`
     : waitingForCbuConsent
     ? "Por ahora no tenemos una oferta por descuento de haberes. Podemos evaluar opciones por CBU, pero en este momento el sistema del Banco Central no está disponible. ¿Nos autorizás a contactarte por WhatsApp si precalificás?"
     : complete && callback
@@ -751,7 +780,7 @@ export default function MariaChat() {
     : step === 4 && suggestedBank
       ? `Entendí que cobrás en ${suggestedBank}. ¿Está bien o cobrás en otro banco?`
       : questions[step] ?? result;
-  const showAutomaticPrompt = !documentsReady && !operatorChat && !acceptedOffer && !signing &&
+  const showAutomaticPrompt = !(step===0&&history.length===2&&history[1]?.from==="maria") && !documentsReady && !operatorChat && !acceptedOffer && !signing &&
     history[history.length - 1]?.from !== "operator" &&
     (!complete || !gestionMessages.length || (ansesFallback && noAnsesOffer && !cbuConsent));
   const prompt = showAutomaticPrompt ? basePrompt : "";
@@ -869,6 +898,10 @@ export default function MariaChat() {
     setEarlyPhone(phone);
     setConsentEvent(crypto.randomUUID());
     setHistory(previous=>[...previous,{from:"visitor",text:"Celular de contacto: "+phone+". Autorizo el uso de mis datos según la Política de privacidad v"+PRIVACY_VERSION+". "+(contactConsent?"Autorizo el contacto por WhatsApp por esta consulta.":"Prefiero continuar por este chat; no autorizo contacto por WhatsApp.")}]);
+    receiptDelivered.current.clear();receiptSeen.current.clear();visibleSince.current.clear();resumedVersion.current="";
+    const greeting=openingMessage(new Date(),contactConsent,guard);
+    setHistory(previous=>[...previous,{from:"maria",text:greeting}]);
+    setFeedback("");
     setContactError("");
     setStarted(true);
     // Google Ads: consulta iniciada tras validar teléfono y consentimiento.
@@ -973,21 +1006,17 @@ export default function MariaChat() {
             </form>
           ) : (<>
           <div ref={conversation} role="log" aria-label="Conversación" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto [&>p]:shrink-0 bg-background-secondary p-4 text-sm leading-relaxed">
-            {guard.regular && <p className="max-w-[90%] self-start rounded-2xl rounded-tl-sm bg-boton-primario/15 px-4 py-3 shadow-sm whitespace-pre-wrap">Hola, mi nombre es María.<br /><br />
-              Para precalificar, necesito que me indique:
-              <span className="mt-2 block">• Actividad o beneficio que cobra<br />• DNI<br />• Banco donde cobra<br />• Nro. de celular</span>
-              <span className="mt-2 block">Con esos datos verificamos si precalifica y le informamos las opciones disponibles.</span></p>}
             {(operatorChat ?? history).map((message, index) => (
-              <p key={index} className={message.from === "visitor"
+              <p key={index} data-maria-receipt={message.from!=="visitor"?messageReceiptId(message,index):undefined} className={message.from === "visitor"
                 ? "max-w-[90%] self-end rounded-2xl rounded-tr-sm bg-background-seccion px-4 py-3 wrap-break-word"
                 : message.from === "operator"
                   ? "max-w-[90%] self-start rounded-2xl rounded-tl-sm border border-background-seccion bg-white px-4 py-3"
                   : "max-w-[90%] self-start rounded-2xl rounded-tl-sm bg-boton-primario/15 px-4 py-3 shadow-sm whitespace-pre-wrap"}>{message.from === "operator" && <strong className="block">Operador</strong>}{message.text}</p>
             ))}
-            {prompt && !feedback && !busy && !operatorChat && (!complete || !gestionMessages.length || (ansesFallback && noAnsesOffer && !cbuConsent)) && <p className="max-w-[90%] self-start rounded-2xl rounded-tl-sm bg-boton-primario/15 px-4 py-3 shadow-sm whitespace-pre-wrap">{prompt}</p>}
+            {prompt && !feedback && !busy && !operatorChat && (!complete || !gestionMessages.length || (ansesFallback && noAnsesOffer && !cbuConsent)) && <p data-maria-receipt={messageReceiptId({from:"maria",text:prompt},history.length)} className="max-w-[90%] self-start rounded-2xl rounded-tl-sm bg-boton-primario/15 px-4 py-3 shadow-sm whitespace-pre-wrap">{prompt}</p>}
 
-            {!operatorChat && !(ansesFallback && noAnsesOffer) && visibleGestionMessages.filter((text) => !history.some((item) => item.from === "maria" && item.text === text)).map((message) => <p key={message} className="max-w-[90%] self-start whitespace-pre-wrap rounded-2xl bg-boton-primario/15 px-4 py-3">{message}</p>)}
-            {feedback && !operatorChat && <p role="status" className="self-start rounded-2xl bg-white px-4 py-3 text-texto-principal">{feedback}</p>}
+            {!operatorChat && !(ansesFallback && noAnsesOffer) && visibleGestionMessages.filter((text) => !history.some((item) => item.from === "maria" && item.text === text)).map((message) => <p key={message} data-maria-receipt={gestionReceiptId(message,gestionMessageHash)} className="max-w-[90%] self-start whitespace-pre-wrap rounded-2xl bg-boton-primario/15 px-4 py-3">{message}</p>)}
+            {feedback && !operatorChat && <p data-maria-receipt={messageReceiptId({from:"maria",text:feedback},history.length)} role="status" className="self-start rounded-2xl bg-white px-4 py-3 text-texto-principal">{feedback}</p>}
           </div>
           {operatorChat && <p className="px-4 py-2 text-xs">Te está atendiendo un operador de Credizza.</p>}
           {busy && !operatorChat && <p role="status" className="shrink-0 bg-background-seccion px-4 py-2 text-xs text-texto-principal">María está escribiendo…</p>}

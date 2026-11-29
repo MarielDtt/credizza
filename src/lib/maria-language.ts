@@ -65,7 +65,7 @@ export function offerDecision(text:string){
  return {hasDoubt,clearAcceptance,clearDecline};
 }
 export function classifyKnownActivity(text:string):{activity:string;bank:string;question?:string}|null{
- const value=normalize(text).trim(),bank=readMentionedBank(text);
+ const value=normalize(text).trim().replace(/\bjubila\s*(?:cionn?|sion|ciom|ion|uo?n)\b/g,'jubilado'),bank=readMentionedBank(text);
  if(/\bmi (?:mama|papa|madre|padre|esposo|esposa|hijo|hija)\b/.test(value)||/\bno (?:soy|cobro|recibo|tengo)\s+(?:(?:una?|la|el)\s+)?(?:jubil|pension|pnc|puam|auh|asignacion)/.test(value))return null;
  const graciable=/\b(?:pension\s+graciable|graciable)\b/.test(value);
  if(graciable&&!/\b(?:40|46|47)\b/.test(value)){

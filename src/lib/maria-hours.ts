@@ -24,10 +24,10 @@ export function serviceWindow(date=new Date()){
  const next=key(nextDay)===key(today)?'hoy en horario de atención':nextDay.getTime()-today.getTime()===86400000?'mañana':'el '+label;
  return {regular,supervised,liquidations:regular,greeting:hour>=6&&hour<12?'Buenos días':hour>=12&&hour<20?'Buenas tardes':'Buenas noches',next,nextStart:start(nextDay),hour,minute};
 }
-export function operatorReferral(date=new Date(),whatsapp=true){
+export function operatorReferral(date=new Date(),whatsapp=true,variant=0){
  const window=serviceWindow(date);
  const channel=whatsapp?'Te contactaremos por WhatsApp o podés volver a este chat para ver la respuesta.':'Podés volver a este chat para ver la respuesta.';
- return window.supervised?'Aguardá un momento, por favor. A la brevedad te vamos a responder por este chat.':
+ return window.supervised?['Aguardá un momento, por favor.','Estamos revisando tu consulta. Te responderemos por este chat.','Un momento, por favor. Estamos trabajando en tu consulta.'][Math.abs(variant)%3]:
   `Dejé tu consulta pendiente para revisión. Un operador la revisará ${window.next.replace(" en horario de atención","")}, a partir de las ${window.nextStart} hs. ${channel}`;
 
 }
