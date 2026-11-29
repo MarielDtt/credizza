@@ -11,6 +11,13 @@ export function sendNowIntent(text:string){
  return /^(?:(?:si )?(?:te )?(?:los |las |lo |la )?(?:envio|mando|paso) (?:ahora|ya)|(?:ahora|ya) (?:te )?(?:los |las |lo |la )?(?:envio|mando|paso)(?: (?:los |las )?(?:datos|documentos|documentacion))?|(?:te )?(?:puedo |puede )?(?:enviar|mandar|pasar)(?:te)? (?:los datos |la documentacion |los documentos |todo )?(?:ahora|ya)|puedo (?:enviarlos|enviartelos|mandarlos|pasartelos) (?:ahora|ya))$/.test(s);
 }
 export function waitMessage(index=0){return ['Aguardá un momento, por favor.','Estamos revisando tu consulta. Te responderemos por este chat.','Un momento, por favor. Estamos trabajando en tu consulta.'][Math.abs(index)%3];}
+function identityCuil(dni:string,sex:string){
+ if(!/^\d{8}$/.test(dni)||!/^[FM]$/.test(sex))return '';
+ const weights=[5,4,3,2,7,6,5,4,3,2];
+ const digit=(base:string)=>(11-[...base].reduce((sum,n,i)=>sum+Number(n)*weights[i],0)%11)%11;
+ let prefix=sex==='F'?'27':'20';if(digit(prefix+dni)===10)prefix='23';
+ return prefix+dni+digit(prefix+dni);
+}
 export function resumeConversation(previous:string[],details:Record<string,string>,snapshot:{simulated:boolean;cuil:string;name:string;entities:{name:string;situation:number}[]}|null|undefined,phone=''){
  const canonical:Record<string,string>={'jubilado anses':'Jubilado ANSES','pensionado anses':'Pensionado ANSES','docente provincia bs as':'Docente de Provincia de Buenos Aires','jubilado ips bs as':'Jubilado IPS Buenos Aires'};
  const parsed=classifyKnownActivity(details.activity??''),activity=canonical[norm(details.activity??'')]||(parsed&&!['ACLARAR','OTROS','SIN_DATO','FUERA_DE_TEMA','SIN_EMPLEO'].includes(parsed.activity)?parsed.activity:previous[0]);
@@ -18,7 +25,7 @@ export function resumeConversation(previous:string[],details:Record<string,strin
  const dni=(details.dni||previous[1]||'').replace(/\D/g,'').padStart(8,'0'),sex=(details.sex||previous[2]||'').toUpperCase();
  const name=details.name&&!/^Consulta WEB-/i.test(details.name)?details.name.trim():'';
  const bank=details.bank||previous[4]||parsed?.bank||'',mobile=details.phone||previous[5]||phone;
- const real=snapshot?.simulated===false&&String(snapshot.cuil??'').slice(2,10)===dni?snapshot:null;
+ const real=snapshot?.simulated===false&&String(snapshot.cuil??'')===identityCuil(dni,sex)?snapshot:null;
  const answers=[activity];
  if(/^\d{8}$/.test(dni)&&dni!=='00000000'){
   answers.push(dni);
