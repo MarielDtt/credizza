@@ -136,8 +136,8 @@ export default function MariaChat() {
     (message) => message.from === "visitor" && /\b(?:viudez|viud[oa]|fallecimiento)\b/.test(normalize(message.text)),
   );
   const callback = guardChoice === "callback" && contactConsent;
-  const liveState=useRef({answers,bcra,earlyPhone,contactPhone,callback,busy});
-  liveState.current={answers,bcra,earlyPhone,contactPhone,callback,busy};
+  const liveState=useRef({answers,bcra,earlyPhone,contactPhone,callback,busy,commercial:Boolean(acceptedOffer||signing||documentsReady||offers.length)});
+  liveState.current={answers,bcra,earlyPhone,contactPhone,callback,busy,commercial:Boolean(acceptedOffer||signing||documentsReady||offers.length)};
   const ansesFallback = activity === "jubilado anses" && bcraUnavailable && !callback;
   const waitingForOffer = complete && !callback && ((confirmedBcra && (activity === "jubilado anses" || pensionByWidowhood)) || ansesFallback);
   const noAnsesOffer = gestionStatus === "Sin Cupo ANSES" || gestionStatus === "Sin Cupo";
@@ -217,7 +217,7 @@ export default function MariaChat() {
           setNeedsOperator(false);
           setFeedback("");
         }
-        if(!data.taken&&data.resumeVersion&&data.resumeVersion!==resumedVersion.current&&!resumeBusy.current&&!liveState.current.busy){
+        if(!data.taken&&data.resumeVersion&&data.resumeVersion!==resumedVersion.current&&!resumeBusy.current&&!liveState.current.busy&&!liveState.current.commercial){
           resumedVersion.current=data.resumeVersion;resumeBusy.current=true;
           try{
             const d=data.resumeDetails??{},state=liveState.current;
