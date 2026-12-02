@@ -303,7 +303,7 @@ export default function MariaChat() {
     if (!value || busy || ended || waitingForOperator || operatorChat) return;
     if(pendingExcelName){
       const confirmation=readConfirmation(value);recordReply(value);setInput('');
-      if(confirmation==='si'){setVisitorName(pendingExcelName);setPendingExcelName('');setFeedback('Gracias por confirmar. '+operatorReferral());}
+      if(confirmation==='si'){setVisitorName(pendingExcelName);setPendingExcelName('');setFeedback(needsOperator?'Gracias por confirmar. '+operatorReferral():'');}
       else if(confirmation==='no'){setPendingExcelName('');setAskingName(true);setFeedback('¿Me indicás tu nombre completo, por favor?');}
       else setFeedback(`¿Tu nombre es ${pendingExcelName}, correcto?`);
       return;
