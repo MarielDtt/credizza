@@ -63,6 +63,7 @@ export default function MariaChat() {
   const step = answers.length;
   const [visitorName, setVisitorName] = useState("");
   const [askingName, setAskingName] = useState(false);
+  const [pendingExcelName,setPendingExcelName]=useState("");
   const [earlyDocument, setEarlyDocument] = useState("");
   const [earlyPhone, setEarlyPhone] = useState("");
   const [activityClarification, setActivityClarification] = useState("");
@@ -129,7 +130,7 @@ export default function MariaChat() {
   const bank = normalize(answers[4] || fixedBank);
   const confirmedBcra = answers[3] === "si" && Boolean(bcra?.name);
   const negativeReason=noLineReason||(confirmedBcra&&bcra&&payerInArrears(answers[4]||fixedBank||suggestedBank,bcra.entities)?"Por el momento no contamos con una línea disponible porque se registra mora con el banco donde cobrás. Gracias por consultar en Credizza.":"")||(activity==="auh"&&normalize(answers[4]||suggestedBank).replace(/\s/g,"")==="mercadopago"?"Por el momento no contamos con una línea de crédito para AUH con cobro por Mercado Pago. Gracias por consultar en Credizza.":"")||(auhWithoutCreditHistory(answers[0]??"",bcra)?"Por el momento no contamos con un producto disponible para tu beneficio. Gracias por consultar en Credizza.":"")||(!offers.length?pncNegative(answers[0]??"",answers[4]||fixedBank||suggestedBank,confirmedBcra?bcra:null):"");
-  const waitingForOperator=needsOperator&&!negativeReason;
+  const waitingForOperator=needsOperator&&!negativeReason&&!pendingExcelName&&!askingName;
   const ended=offTopicCount>=3||noIncome||Boolean(negativeReason);
   const benefitWithDocuments = /^(?:puam \(46\)|pension graciable \(40\)|pension de madres \(47\))$/.test(activity);
   const pensionByWidowhood = activity === "pensionado anses" && history.some(
@@ -230,6 +231,7 @@ export default function MariaChat() {
               resumed=resumeConversation(state.answers,d,real,state.earlyPhone||state.contactPhone);
             }
             if(resumed){
+              setPendingExcelName(resumed.nameNeedsConfirmation?normalizeClientName(resumed.name):"");
               setAnswers(resumed.answers);if(resumed.name)setVisitorName(normalizeClientName(resumed.name));
               setSuggestedBank(resumed.bank);setEarlyPhone(resumed.phone);if(resumed.answers[1])setEarlyDocument(resumed.answers[1]);
               setBcra(resumed.bcra);setBcraUnavailable(resumed.bcraUnavailable);setAskingName(false);setActivityClarification("");setBenefitPending(false);
@@ -299,8 +301,25 @@ export default function MariaChat() {
     event.preventDefault();
     let value = input.trim();
     if (!value || busy || ended || waitingForOperator || operatorChat) return;
+    if(pendingExcelName){
+      const confirmation=readConfirmation(value);recordReply(value);setInput('');
+      if(confirmation==='si'){setVisitorName(pendingExcelName);setPendingExcelName('');setFeedback('Gracias por confirmar. '+operatorReferral());}
+      else if(confirmation==='no'){setPendingExcelName('');setAskingName(true);setFeedback('¿Me indicás tu nombre completo, por favor?');}
+      else setFeedback(`¿Tu nombre es ${pendingExcelName}, correcto?`);
+      return;
+    }
     if(whatsAppWithdrawal(value)){recordReply(value);setContactConsent(false);setConsentEvent(crypto.randomUUID());setInput("");setFeedback("Entendido. No te contactaremos por WhatsApp; podemos continuar por este chat.");return;}
     if(sendNowIntent(value)&&!signing&&!canReplyToOffer){recordReply(value);setInput("");setFeedback("Sí, podés enviarlos ahora por este chat. "+(callback?`Dejaremos los datos registrados para retomar tu consulta ${guard.next}.`:"Te leo."));return;}
+    if(!signing&&!canReplyToOffer&&!readMentionedBank(value)&&(!classifyKnownActivity(value)||classifyKnownActivity(value)?.activity==='SIN_DATO')&&!readContact(value,'','').document&&/^(?:[¿?]|(?:me |te |se )?(?:puedo|puede|como|cómo|por qu[eé]|para qu[eé]|qu[eé]|cu[aá]l)|necesito saber)/i.test(value)){
+      setBusy(true);
+      try{
+        await record.current?.pending;
+        const r=await fetch('/api/maria-classify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:record.current?.id,mode:'question',text:value.slice(0,300)})});
+        const data=r.ok?await r.json():null;
+        if(data?.reply){recordReply(value);setInput('');setFeedback(data.reply+'\n\n'+(documentsReady?'':prompt));return;}
+      }catch{/* Conservar la respuesta pendiente; el flujo no cambia por un fallo de IA. */}
+      finally{setBusy(false);}
+    }
     const asksTrust = isTrustQuestion(value);
     if (asksTrust && !hasCreditContext(value)) {
       recordReply(value);
@@ -514,7 +533,7 @@ export default function MariaChat() {
         setVisitorName(name);
         setAskingName(false);
         setInput("");
-        setFeedback(`Gracias, ${name}. ¿A qué te dedicás o qué beneficio cobrás?`);
+        setFeedback(step>0?`Gracias, ${name}. `+operatorReferral():`Gracias, ${name}. ¿A qué te dedicás o qué beneficio cobrás?`);
         return;
       }
       setAskingName(false);
@@ -619,7 +638,7 @@ export default function MariaChat() {
           setHistory((messages) => [...messages, { from: "maria", text: asksTrust ? TRUST_REPLY + "\n\n" + text : text }]);
         }
       } catch {
-        askForHelp();
+        setFeedback("No pude interpretar ese mensaje. ¿Me contás qué actividad realizás o qué beneficio cobrás? Conservé los datos que ya me diste.");
         return;
       } finally {
         setBusy(false);
@@ -685,8 +704,8 @@ export default function MariaChat() {
       const bank = confirmed ? suggestedBank : identifyBank(value) || readMentionedBank(value);
       if(!bank&&mentionedBanks(value).length>1){recordReply(value);setInput("");setFeedback("Mencionaste más de un banco. ¿En cuál cobrás actualmente?");return;}
       if (!bank) {
-        setSuggestedBank("");
-        askForHelp(value);
+        setSuggestedBank("");recordReply(value);setInput("");
+        setFeedback("No pude identificar el banco de cobro. ¿Me indicás su nombre completo, por favor?");
         return;
       }
       setSuggestedBank(bank);
@@ -751,7 +770,7 @@ export default function MariaChat() {
     result = operatorReferral();
   }
 
-  const basePrompt = negativeReason ? negativeReason : documentsReady ? "" : !guard.supervised && !guardChoice && contactConsent
+  const basePrompt = pendingExcelName ? `¿Tu nombre es ${pendingExcelName}, correcto?` : negativeReason ? negativeReason : documentsReady ? "" : !guard.supervised && !guardChoice && contactConsent
     ? `¿Querés continuar ahora por este chat o preferís que te contactemos por WhatsApp ${guard.next}?`
     : waitingForCbuConsent
     ? "Por ahora no tenemos una oferta por descuento de haberes. Podemos evaluar opciones por CBU, pero en este momento el sistema del Banco Central no está disponible. ¿Nos autorizás a contactarte por WhatsApp si precalificás?"
@@ -782,7 +801,7 @@ export default function MariaChat() {
       : questions[step] ?? result;
   const showAutomaticPrompt = !(step===0&&history.length===2&&history[1]?.from==="maria") && !documentsReady && !operatorChat && !acceptedOffer && !signing &&
     history[history.length - 1]?.from !== "operator" &&
-    (!complete || !gestionMessages.length || (ansesFallback && noAnsesOffer && !cbuConsent));
+    (Boolean(pendingExcelName) || askingName || !complete || !gestionMessages.length || (ansesFallback && noAnsesOffer && !cbuConsent));
   const prompt = showAutomaticPrompt ? basePrompt : "";
 
   useEffect(() => {
@@ -790,7 +809,7 @@ export default function MariaChat() {
     if (!entry || !history.length || !privacyConsent) return;
     try {
       localStorage.setItem("maria-credizza-draft", JSON.stringify({
-        id: entry.id, conversationVersion:MARIA_INTERACTION_GUIDE_VERSION, privacyConsent, privacyVersion:PRIVACY_VERSION, contactConsent, consentEvent, history, answers, feedback, documentsReady, activityClarification, visitorName, askingName,
+        id: entry.id, conversationVersion:MARIA_INTERACTION_GUIDE_VERSION, privacyConsent, privacyVersion:PRIVACY_VERSION, contactConsent, consentEvent, history, answers, feedback, documentsReady, activityClarification, visitorName, askingName, pendingExcelName,
         earlyDocument, earlyPhone, suggestedBank, bankProvincePending, dniAttempts, offTopicCount, benefitPending, noIncome, noLineReason, bcra, needsOperator, acceptedOffer, signing, guardChoice, bcraUnavailable, cbuConsent,
       }));
     } catch { /* La bandeja sigue disponible si el navegador no guarda el borrador. */ }
@@ -934,7 +953,7 @@ export default function MariaChat() {
           setFeedback(draft.feedback);
           setActivityClarification(draft.activityClarification);
           setVisitorName(draft.visitorName);
-          setAskingName(draft.askingName);
+          setAskingName(draft.askingName);setPendingExcelName(draft.pendingExcelName??"");
           setEarlyDocument(draft.earlyDocument);
           setEarlyPhone(draft.earlyPhone);
           const acceptedPolicy=draft.privacyVersion===PRIVACY_VERSION&&draft.privacyConsent===true;
@@ -1013,7 +1032,7 @@ export default function MariaChat() {
                   ? "max-w-[90%] self-start rounded-2xl rounded-tl-sm border border-background-seccion bg-white px-4 py-3"
                   : "max-w-[90%] self-start rounded-2xl rounded-tl-sm bg-boton-primario/15 px-4 py-3 shadow-sm whitespace-pre-wrap"}>{message.from === "operator" && <strong className="block">Operador</strong>}{message.text}</p>
             ))}
-            {prompt && !feedback && !busy && !operatorChat && (!complete || !gestionMessages.length || (ansesFallback && noAnsesOffer && !cbuConsent)) && <p data-maria-receipt={messageReceiptId({from:"maria",text:prompt},history.length)} className="max-w-[90%] self-start rounded-2xl rounded-tl-sm bg-boton-primario/15 px-4 py-3 shadow-sm whitespace-pre-wrap">{prompt}</p>}
+            {prompt && !feedback && !busy && !operatorChat && (Boolean(pendingExcelName) || askingName || !complete || !gestionMessages.length || (ansesFallback && noAnsesOffer && !cbuConsent)) && <p data-maria-receipt={messageReceiptId({from:"maria",text:prompt},history.length)} className="max-w-[90%] self-start rounded-2xl rounded-tl-sm bg-boton-primario/15 px-4 py-3 shadow-sm whitespace-pre-wrap">{prompt}</p>}
 
             {!operatorChat && !(ansesFallback && noAnsesOffer) && visibleGestionMessages.filter((text) => !history.some((item) => item.from === "maria" && item.text === text)).map((message) => <p key={message} data-maria-receipt={gestionReceiptId(message,gestionMessageHash)} className="max-w-[90%] self-start whitespace-pre-wrap rounded-2xl bg-boton-primario/15 px-4 py-3">{message}</p>)}
             {feedback && !operatorChat && <p data-maria-receipt={messageReceiptId({from:"maria",text:feedback},history.length)} role="status" className="self-start rounded-2xl bg-white px-4 py-3 text-texto-principal">{feedback}</p>}
@@ -1053,7 +1072,7 @@ export default function MariaChat() {
           )}
           {accessDenied ? (
             <div className="border-t border-background-seccion bg-background-secondary p-4 text-sm"><p>Esta consulta no puede retomarse desde este navegador. Podés iniciar una nueva para continuar.</p><button className="mt-2 font-semibold underline" onClick={()=>{localStorage.removeItem("maria-credizza-draft");window.location.reload();}}>Iniciar nueva consulta</button></div>
-          ) : (operatorChat || (!ended && !waitingForOperator && (documentsReady || step < questions.length || canReplyToOffer || waitingForCbuConsent || Boolean(signing)))) ? (
+          ) : (operatorChat || (!ended && !waitingForOperator && (Boolean(pendingExcelName) || askingName || documentsReady || step < questions.length || canReplyToOffer || waitingForCbuConsent || Boolean(signing)))) ? (
             <form onSubmit={operatorChat ? sendToOperator : submit} className="flex items-center gap-2 border-t border-background-seccion bg-white p-3">
               <input aria-label="Tu mensaje" readOnly={busy} placeholder="Escribí tu mensaje…" value={input} maxLength={300} onChange={(event) => setInput(event.target.value)} className="min-w-0 flex-1 rounded-xl border border-sistema-uno px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-boton-primario" />
               <button disabled={busy || !input.trim()} className="rounded-xl bg-boton-neutral px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Enviar</button>

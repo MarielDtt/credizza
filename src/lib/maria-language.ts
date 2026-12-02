@@ -91,6 +91,7 @@ export function classifyKnownActivity(text:string):{activity:string;bank:string;
  if(/\bpension\b/.test(value)&&/\badulto mayor\b/.test(value))return {activity:'PUAM (46)',bank};
  if(/\b(?:puam|pension universal para el adulto mayor)\b|\b(?:beneficio|graciable|pnc)\s*\(?46\b/.test(value))return {activity:'PUAM (46)',bank};
  if(/\b(?:pension (?:de |para )?madres? (?:de )?(?:siete|7) hijos|pension (?:de |para )?madres|madres de (?:siete|7) hijos)\b|\b(?:beneficio|graciable|pnc)\s*\(?47\b/.test(value)||/^(?:cobro )?madres$/.test(value))return {activity:'Pensión de Madres (47)',bank};
+ if(/\bpension (?:por |de )?(?:discapacidad|invalidez)\b/.test(value))return {activity:'Pensión Graciable (40)',bank};
  if(/\b(?:pnc|pension no contributiva)\b|\b(?:beneficio|graciable)\s*\(?40\b/.test(value))return {activity:'Pensión Graciable (40)',bank};
  if(/\bips\b/.test(value)&&/\b(?:buenos aires|bs as|bsas)\b/.test(value)&&(!/\b(?:trabajo|emplead[oa])\b/.test(value)||/\bjubilad[oa]\b/.test(value)))return {activity:'Jubilado IPS Buenos Aires',bank:'Provincia Bs.As'};
  const teacher=/\bdocentes?\b/.test(value)&&!/\bno (?:soy|trabajo (?:de|como)) (?:docentes?)\b/.test(value);

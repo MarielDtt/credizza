@@ -35,7 +35,7 @@ export function resumeConversation(previous:string[],details:Record<string,strin
    else if(previous[1]===dni&&previous[2]===sex&&previous[3]==='si'){answers.push('si');if(bank){answers.push(bank);if(mobile)answers.push(mobile);}}
   }
  }
- return {answers,name,bank,phone:mobile,bcra:real,needsOperator:answers.length===6&&!real?.name,bcraUnavailable:!real,fetchRequired:answers.length>=3&&!real&&!name};
+ return {answers,name,nameNeedsConfirmation:Boolean(name&&details.nameConfirmed!=='si'&&!(real?.name&&norm(real.name)===norm(name)&&previous[3]==='si')),bank,phone:mobile,bcra:real,needsOperator:answers.length===6&&!real?.name,bcraUnavailable:!real,fetchRequired:answers.length>=3&&!real&&!name};
 }
 export function confirmedOperatorName(question:string,answer:string){
  if(!/^(?:si|correcto|es correcto|si es correcto)[.! ]*$/.test(norm(answer))||!/es correcto|tu nombre es|nombre completo/i.test(question))return '';
