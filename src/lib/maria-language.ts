@@ -65,7 +65,7 @@ export function offerDecision(text:string){
  return {hasDoubt,clearAcceptance,clearDecline};
 }
 export function classifyKnownActivity(text:string):{activity:string;bank:string;question?:string}|null{
- const value=normalize(text).trim().replace(/\bjubila\s*(?:cionn?|sion|ciom|ion|uo?n)\b/g,'jubilado'),bank=readMentionedBank(text);
+ const value=normalize(text).trim().replace(/\bpencion(?:es)?\b/g,'pension').replace(/\bjubila\s*(?:cionn?|sion|ciom|ion|uo?n)\b/g,'jubilado'),bank=readMentionedBank(text);
  if(/\bmi (?:mama|papa|madre|padre|esposo|esposa|hijo|hija)\b/.test(value)||/\bno (?:soy|cobro|recibo|tengo)\s+(?:(?:una?|la|el)\s+)?(?:jubil|pension|pnc|puam|auh|asignacion)/.test(value))return null;
  const graciable=/\b(?:pension\s+graciable|graciable)\b/.test(value);
  if(graciable&&!/\b(?:40|46|47)\b/.test(value)){
@@ -107,10 +107,15 @@ export function classifyKnownActivity(text:string):{activity:string;bank:string;
  if(/\bpensionad[oa]\b|\bpension(?: de anses)?\b/.test(value)&&!/\b(?:no contributiva|graciable|madres?|puam|viudez|viud[oa]|fallecimiento|40|46|47)\b/.test(value))return {activity:'ACLARAR',bank,question:'¿Qué tipo de pensión cobrás: por viudez, no contributiva (PNC), de madres o de adulto mayor (PUAM)?'};
  if(/\bpensionad[oa]\b|\b(?:tengo|cobro|recibo) (?:una |la )?pension\b/.test(value)&&!special)return {activity:'Pensionado ANSES',bank};
  if(/\bauh\b|\b(?:cobro|recibo|tengo) (?:una |la )?asignacion(?: universal por hijo| por hijo)?\b/.test(value))return {activity:'AUH',bank};
+ if(/\bmonotributista\b/.test(value)&&!/\bno soy (?:monotributista|monotributo)\b/.test(value))return {activity:'OTROS',bank};
+ if(/\b(?:vendedor(?:a)? ambulante|venta ambulante|vender en la calle|vendo en la calle|trabajos? (?:ocasionales|particulares)|trabajitos|albanileria|por mi cuenta|cuentapropista)\b/.test(value))return {activity:'ACLARAR',bank,question:'Entendí que trabajás por tu cuenta. ¿Tenés recibo de sueldo, sos monotributista o cobrás alguna jubilación, pensión o asignación?'};
+ if(/\b(?:sector privado|emplead[oa] privad[oa])\b/.test(value))return {activity:'Privado',bank};
+ if(/\b(?:policia|policia de la ciudad)\b/.test(value)&&/\b(?:caba|ciudad|capital federal)\b/.test(value))return {activity:'Policía CABA',bank};
  if(/\bmonotributista\b/.test(value))return {activity:'OTROS',bank};
  if(/\b(?:desocupad[oa]|sin trabajo|no tengo trabajo|no trabajo|sin ingresos)\b/.test(value))return {activity:'SIN_EMPLEO',bank};
  if(/\b(?:receta de cocina|receta para cocinar|trigonometria)\b/.test(value))return {activity:'FUERA_DE_TEMA',bank:''};
  if(/\b(?:prestamos?|creditos?)\b/.test(value)&&/\b(?:hola|quiero|quisiera|puedo|pedir|ver|necesit\w*|saber|solicitar)\b/.test(value))return {activity:'SIN_DATO',bank};
+ if(identifyBank(text))return {activity:'SIN_DATO',bank:identifyBank(text)};
  if(/^(?:hola|buen dia|buenos dias|buenas(?: tardes| noches)?|gracias|quiero (?:un )?(?:prestamo|credito)|(?:puedo|quiero) (?:sacar|pedir) (?:un )?prestamo)[¿?!. ]*$/.test(value))return {activity:'SIN_DATO',bank:''};
  return null;
 }

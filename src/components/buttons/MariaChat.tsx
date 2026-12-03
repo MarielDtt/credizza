@@ -1,4 +1,5 @@
 "use client";
+import {readSexEntry} from '@/lib/maria-continuity';
 import {openingMessage,sendNowIntent,resumeConversation} from '@/lib/maria-attention';
 import {messageReceiptId,gestionReceiptId,outboundReceiptIds} from '@/lib/maria-receipts';
 import {summarizeMariaBcra,payerInArrears} from "@/lib/maria-bcra-summary";
@@ -38,6 +39,11 @@ export default function MariaChat() {
   const [uploadBusy, setUploadBusy] = useState(false);
   const [uploadMessage, setUploadMessage] = useState("");
   const [documentsReady, setDocumentsReady] = useState(false);
+  const [documentUploadAllowed,setDocumentUploadAllowed]=useState(false);
+  const documentRequestVersion=useRef("");
+  const pendingFollowupHandled=useRef("");
+  const [sexSuggestion,setSexSuggestion]=useState("");
+  const [sexConflictAsked,setSexConflictAsked]=useState(false);
   const [accessDenied, setAccessDenied] = useState(false);
   const [open, setOpen] = useState(false);
   useEffect(()=>{
@@ -190,6 +196,10 @@ export default function MariaChat() {
         setGestionMessages(previous=>{const next=data.taken?[]:data.gestionMessages??[];return JSON.stringify(previous)===JSON.stringify(next)?previous:next;});
         setGestionMessageHash(data.taken?"":data.gestionMessageHash??"");
         if(data.serverWindow)setGuard(data.serverWindow);
+        setDocumentUploadAllowed(Boolean(data.documentUploadAllowed));
+        if(data.documentUploadAllowed&&data.documentRequestVersion!==documentRequestVersion.current){
+          documentRequestVersion.current=data.documentRequestVersion;setDocumentsReady(false);setAcceptedOffer("");setSigning(null);setNoLineReason("");setPendingExcelName("");setFeedback("");setNeedsOperator(false);
+        }
         if(data.documentsReady)setDocumentsReady(true);
         setGestionStatus(data.gestionStatus ?? "");
         setSupportPhone(data.supportPhone ?? "");
@@ -221,7 +231,7 @@ export default function MariaChat() {
         if(!data.taken&&data.resumeVersion&&data.resumeVersion!==resumedVersion.current&&!resumeBusy.current&&!liveState.current.busy&&!liveState.current.commercial){
           resumedVersion.current=data.resumeVersion;resumeBusy.current=true;
           try{
-            const d=data.resumeDetails??{},state=liveState.current;
+            const d={...data.resumeDetails,...(data.pendingCustomerQuestion?{deferNameConfirmation:"si"}:{})},state=liveState.current;
             let resumed=resumeConversation(state.answers,d,data.resumeBcra??state.bcra,state.earlyPhone||state.contactPhone);
             if(resumed?.fetchRequired){
               setBusy(true);
@@ -235,7 +245,14 @@ export default function MariaChat() {
               setAnswers(resumed.answers);if(resumed.name)setVisitorName(normalizeClientName(resumed.name));
               setSuggestedBank(resumed.bank);setEarlyPhone(resumed.phone);if(resumed.answers[1])setEarlyDocument(resumed.answers[1]);
               setBcra(resumed.bcra);setBcraUnavailable(resumed.bcraUnavailable);setAskingName(false);setActivityClarification("");setBenefitPending(false);
-              setNeedsOperator(resumed.needsOperator&&!state.callback);setFeedback("");
+              setNeedsOperator(resumed.needsOperator&&!state.callback&&!data.pendingCustomerQuestion);setFeedback("");
+              if(data.returnedAt&&data.pendingCustomerQuestion&&pendingFollowupHandled.current!==data.returnedAt){
+                pendingFollowupHandled.current=data.returnedAt;
+                const reply=await fetch('/api/maria-classify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,mode:'question',text:data.pendingCustomerQuestion.slice(0,300)})});
+                const resolved=reply.ok?await reply.json():null;
+                if(resolved?.reply){setHistory([...data.messages,{from:'maria',text:resolved.reply}]);setFeedback('');}
+                else setFeedback('Retomamos tu consulta. Un operador revisará la pregunta que dejaste pendiente.');
+              }
               if(resumed.answers[0]!==state.answers[0]){setNoLineReason("");setNoIncome(false);}
             }
           }finally{resumeBusy.current=false;setBusy(false);}
@@ -584,7 +601,7 @@ export default function MariaChat() {
         setFeedback("");
       });
       try {
-        const activityText = activityClarification ? activityClarification + ". " + contact.activityText : contact.activityText;
+        const activityText = activityClarification ? activityClarification + " " + contact.activityText : contact.activityText;
         let result = classifyKnownActivity(activityText);
         if(!result){
           await record.current?.pending;
@@ -606,6 +623,9 @@ export default function MariaChat() {
           if (offTopicCount === 2) return;
           setFeedback("Por este chat puedo ayudarte a precalificar para un préstamo. Si te interesa, contame a qué te dedicás o qué beneficio cobrás.");
           return;
+        }
+        if (result.activity === "SIN_DATO" && (identifyBank(result.bank)||capturedBank)) {
+          const bank=identifyBank(result.bank)||capturedBank;setSuggestedBank(bank);setFeedback(`Ya tengo registrado el banco ${bank}. ¿A qué te dedicás o qué beneficio cobrás?`);setInput("");return;
         }
         if (result.activity === "SIN_DATO") {
 
@@ -674,10 +694,10 @@ export default function MariaChat() {
       value = value.padStart(8, "0");
     }
     if (step === 2) {
-      const sex = normalize(value);
-      if (/^(?:f|femenino|mujer)$/.test(sex)) value = "F";
-      else if (/^(?:m|masculino|hombre)$/.test(sex)) value = "M";
-      else return askForHelp(input.trim());
+      const sex=readSexEntry(value);
+      if(!sex||!sex.exact){recordReply(value);setInput("");if(sex){setSexSuggestion(sex.value);setFeedback(`¿Quisiste decir ${sex.value==='M'?'masculino':'femenino'}? Escribí M o F para confirmarlo.`);}else setFeedback('Para confirmar el dato del documento, escribí F o M, por favor.');return;}
+      if(sexSuggestion&&sexSuggestion!==sex.value&&!sexConflictAsked){recordReply(value);setInput("");setSexConflictAsked(true);setFeedback('Recibí respuestas distintas. Para confirmar, ¿en tu documento figura F o M?');return;}
+      value=sex.value;setSexSuggestion("");setSexConflictAsked(false);
     }
     if (step === 3) {
       const confirmation = readConfirmation(value);
@@ -888,11 +908,11 @@ export default function MariaChat() {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error);
       const message = result.complete
-        ? documentationFollowUp(answers[5] || earlyPhone || contactPhone,new Date(),contactConsent)
+        ? operatorChat ? "Ya recibimos la documentación y quedó guardada para que el operador la revise." : documentationFollowUp(answers[5] || earlyPhone || contactPhone,new Date(),contactConsent)
         : result.message;
       setUploadMessage(message);
       setDocumentsReady(result.complete);
-      if(result.complete)setNeedsOperator(false);
+      if(result.complete){setNeedsOperator(false);setDocumentUploadAllowed(false);}
       setHistory((previous) => [...previous, { from: "visitor", text: "Adjunté documentación." }, { from: "maria", text: message }]);
       form.reset();
       setSelectedDocuments({});setDocumentConsent(false);
@@ -1038,8 +1058,9 @@ export default function MariaChat() {
             {feedback && !operatorChat && <p data-maria-receipt={messageReceiptId({from:"maria",text:feedback},history.length)} role="status" className="self-start rounded-2xl bg-white px-4 py-3 text-texto-principal">{feedback}</p>}
           </div>
           {operatorChat && <p className="px-4 py-2 text-xs">Te está atendiendo un operador de Credizza.</p>}
+          {operatorChat && documentsReady && uploadMessage && <p role="status" className="px-4 py-2 text-sm">{uploadMessage}</p>}
           {busy && !operatorChat && <p role="status" className="shrink-0 bg-background-seccion px-4 py-2 text-xs text-texto-principal">María está escribiendo…</p>}
-          {!accessDenied && !documentsReady && (waitingForDocuments || gestionStatus === "Pendiente Documentación") && !operatorChat && (
+          {!accessDenied && !documentsReady && (documentUploadAllowed || waitingForDocuments || gestionStatus === "Pendiente Documentación") && (
             <form onSubmit={uploadDocuments} className="max-h-56 shrink-0 space-y-2 overflow-y-auto border-t border-background-seccion bg-background-secondary p-3 text-sm">
               {([
                 ["receipt", "Recibo de haberes"],

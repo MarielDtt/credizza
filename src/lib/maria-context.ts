@@ -10,7 +10,7 @@ export function nameWasConfirmed(messages:{from:string;text:string}[],name:strin
  }
  return false;
 }
-export const questionIntents=['enviar_ahora','firma_titular','garrahan','precalificacion','por_que_dni','documentacion','desconocida'] as const;
+export const questionIntents=['enviar_ahora','firma_titular','garrahan','precalificacion','por_que_dni','documentacion','alternativa_cbu','desconocida'] as const;
 export function questionReply(intent:string){
  switch(intent){
   case 'enviar_ahora':return 'Sí, podés enviarlos ahora por este chat.';
@@ -18,6 +18,7 @@ export function questionReply(intent:string){
   case 'garrahan':return GARRAHAN_PROCESS;
   case 'precalificacion':return 'Primero revisamos tus datos y las condiciones de las líneas disponibles. La precalificación no es una oferta ni una aprobación. Si hay una oferta confirmada, te informaremos sus condiciones antes de que decidas.';
   case 'por_que_dni':return 'Usamos el DNI para identificar tu consulta y realizar la precalificación. La consulta es gratuita y no requiere pagos adelantados.';
+  case 'alternativa_cbu':return 'Se puede evaluar una alternativa por débito de la cuenta (CBU), aunque ya hayas solicitado un crédito por haberes. Depende de los requisitos de la línea y de la evaluación; todavía no es una oferta aprobada. Para revisarlo necesitamos el último recibo de haberes y los movimientos de cuenta donde figure la última acreditación.';
   case 'documentacion':return 'Los requisitos dependen de la línea que corresponda. Te indicaremos qué documentación presentar después de la precalificación, sin pedirte archivos que ya recibimos.';
   default:return '';
  }
